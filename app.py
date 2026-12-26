@@ -2,7 +2,9 @@ import warnings
 import numpy as np
 import pandas as pd
 import streamlit as st
-from ortak import dosya_oku, ornek_veri, alt_bilgi_html, tasima_notu
+from ortak import ornek_veri, ornek_panel, alt_bilgi_html, tasima_notu
+from veri import veri_paneli
+import ekonometri as E
 import io
 from itertools import permutations
 # ─────────────────────────────────────────
@@ -143,7 +145,7 @@ def interpret_results(test_name: str, df_res: pd.DataFrame, alpha: float) -> str
             pair  = row.get("X → Y","")
             stat  = row.get("F-stat", row.get("Chi2",""))
             p     = row.get("p-value", 1)
-            lag   = row.get("Lag", row.get("Optimal Lag", row.get("p_opt","")))
+            lag   = row.get("Lag", row.get("Optimal Lag", row.get("Gecikme", row.get("p_opt",""))))
             anl   = p <= alpha
             if anl: sig_count += 1
             try: stat_f = f"{float(stat):.4f}"
@@ -855,13 +857,6 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    st.markdown("**Veri Yükle**")
-    uploaded = st.file_uploader("Excel veya CSV dosyası", type=["xlsx", "xls", "csv"],
-                                label_visibility="collapsed")
-    if st.button("Örnek veriyle dene", key="ornek_yan", width="stretch",
-                 help="Yapay olarak üretilmiş örnek veriyle uygulamayı deneyin."):
-        st.session_state["ornek"] = True
-
     st.markdown("---")
     st.markdown("**Test Parametreleri**")
     max_lag = st.slider("Maksimum Gecikme", 1, 20, 12,
@@ -875,10 +870,10 @@ with st.sidebar:
         <div style="color:#CDAE7A; font-size:10px; letter-spacing:2px; margin-bottom:8px;">
             KULLANIM
         </div>
-        1. Excel/CSV dosyasını yükle ya da örnek veriyi aç<br>
-        2. Sekme seç (Durağanlık / Nedensellik / Eşbütünleşme)<br>
-        3. Test ve değişken seç<br>
-        4. ▶ Çalıştır butonuna bas
+        1. Veri bölümünden dosya yükle, tablo yapıştır ya da örnek veriyi aç<br>
+        2. Dönem sütununu ve serileri kontrol et; gerekirse dönüşüm seç<br>
+        3. Sekme, test ve değişken seç<br>
+        4. ▶ Çalıştır düğmesine bas
     </div>
     """, unsafe_allow_html=True)
 
@@ -887,40 +882,34 @@ with st.sidebar:
 # ─────────────────────────────────────────
 # VERİ YÜKLEME
 # ─────────────────────────────────────────
-if uploaded is not None:
-    st.session_state["ornek"] = False
-if uploaded is None and not st.session_state.get("ornek"):
-    st.markdown("**Ekonometrik Test Paketi**, zaman serisi verinizde durağanlık, nedensellik, eşbütünleşme, tahmin ve panel birim kök testlerini çalıştırır ve sonuçları otomatik olarak yorumlar.")
-    st.info("Dosya biçimi: 1. sütun dönem/yıl, diğer sütunlar test edilecek seriler. Excel (.xlsx) veya CSV.")
-    if st.button("Örnek veriyle dene", key="ornek_ana", type="primary"):
-        st.session_state["ornek"] = True
-        st.rerun()
-    st.caption("Örnek veri yapay olarak üretilmiştir; gerçek istatistik değildir.")
+BICIM = ("Biçim: ilk satır sütun adları; bir sütun dönem (yıl, ay ya da tarih), diğer sütunlar seriler. "
+         "Panel verisi için uzun format: birim, dönem ve değişken sütunları. Excel (.xlsx) ve CSV desteklenir; "
+         "Türkçe ondalık virgül otomatik tanınır.")
+with st.container(border=True):
+    VERI = veri_paneli(st, "eko", ornek_veri, BICIM)
+if VERI is None:
+    st.markdown("**Ekonometrik Test Paketi**, zaman serisi ve panel verinizde durağanlık, nedensellik, eşbütünleşme ve tahmin "
+                "testlerini çalıştırır ve sonuçları otomatik olarak yorumlar. Başlamak için yukarıdan bir dosya yükleyin ya da örnek veriyi açın.")
+    st.button("Örnek veriyle dene", key="ornek_ana", type="primary",
+              on_click=lambda: st.session_state.update(veri_kaynak="Örnek veri"))
     st.markdown(alt_bilgi_html(), unsafe_allow_html=True)
     st.stop()
 
-try:
-    if uploaded is not None:
-        df_raw = dosya_oku(uploaded)
-        VERI_ADI = uploaded.name
-    else:
-        df_raw = ornek_veri()
-        VERI_ADI = "Örnek veri (yapay)"
-    if df_raw.empty:
-        st.error("Dosyada sayısal sütun bulunamadı.")
-        st.stop()
-except Exception as e:
-    st.error(f"Dosya okunamadı: {e}")
+df_raw = VERI["df"]
+VERI_ADI = VERI["ad"]
+PANEL = VERI["panel"]
+if df_raw.dropna(how="all").shape[0] < 8:
+    st.error("Analiz için en az 8 gözlem gerekir.")
     st.stop()
+st.markdown("#### 4 · Analiz")
 
 VARIABLES = {col: df_raw[col] for col in df_raw.columns}
 VAR_NAMES = list(VARIABLES.keys())
 
 with st.sidebar:
     st.markdown("---")
-    st.markdown(f"**Yüklenen veri:** `{VERI_ADI}`")
-    st.markdown(f"**Gözlem sayısı:** {len(df_raw)}")
-    st.markdown(f"**Değişkenler:** {', '.join(VAR_NAMES)}")
+    st.markdown(f"**Veri:** {VERI_ADI}")
+    st.markdown(f"**Gözlem:** {len(df_raw)}  ·  **Seri:** {len(VAR_NAMES)}" + (f"  ·  **Birim:** {len(PANEL['birimler'])}" if PANEL else ""))
 
 # ─────────────────────────────────────────
 # YARDIMCI: KARAR
@@ -948,6 +937,34 @@ def get_integration_order(series):
             if p <= alpha: return d
         except: pass
     return 2
+
+def p_yaz(p):
+    try:
+        p = float(p)
+    except Exception:
+        return str(p)
+    return "< 0,0001" if p < 1e-4 else f"{p:.4f}"
+
+
+def yorum_goster(baslik, satirlar, not_=None):
+    st.markdown("---")
+    st.markdown("#### 📝 İstatistiksel Yorum")
+    metin = f"**{baslik}**\n\n" + "\n".join(f"- {s}" for s in satirlar)
+    if not_:
+        metin += f"\n\n_{not_}_"
+    st.markdown(metin)
+    st.markdown("---")
+
+
+@st.cache_data(show_spinner=False)
+def fadf_onbellek(degerler, k, det, pmax):
+    return E.fadf(np.array(degerler), k, det, pmax, tekrar=600)
+
+
+@st.cache_data(show_spinner=False)
+def fkpss_onbellek(degerler, k, det):
+    return E.fkpss(np.array(degerler), k, det, tekrar=600)
+
 
 # ─────────────────────────────────────────
 # EXCEL EXPORT
@@ -1002,7 +1019,7 @@ with tab1:
             with st.spinner("ADF hesaplanıyor..."):
                 for var, s in VARIABLES.items():
                     for model, reg in [("Sabit", "c"), ("Sabit+Trend", "ct")]:
-                        stat, p, lag, n_obs, crit, _ = adfuller(s.dropna(), maxlag=max_lag, autolag="AIC", regression=reg)
+                        stat, p, lag, n_obs, crit, _ = adfuller(s.dropna(), maxlag=E.gecikme_ust(len(s.dropna()), max_lag), autolag="AIC", regression=reg)
                         rows.append({"Değişken": var, "Model": model,
                                      "İstatistik": round(stat,4), "p-value": round(p,4),
                                      "n": n_obs, "Optimal Lag": lag,
@@ -1031,10 +1048,10 @@ with tab1:
                 with st.spinner("PP hesaplanıyor..."):
                     for var, s in VARIABLES.items():
                         for model, trend in [("Sabit", "c"), ("Sabit+Trend", "ct")]:
-                            pp = PhillipsPerron(s.dropna(), trend=trend, lags=max_lag)
+                            pp = PhillipsPerron(s.dropna(), trend=trend)  # Newey-West bant genişliği otomatik
                             rows.append({"Değişken": var, "Model": model,
                                          "İstatistik": round(pp.stat,4), "p-value": round(pp.pvalue,4),
-                                         "n": pp.nobs,
+                                         "n": pp.nobs, "Bant": pp.lags,
                                          "Krit.1%": round(pp.critical_values["1%"],3),
                                          "Krit.5%": round(pp.critical_values["5%"],3),
                                          "Krit.10%": round(pp.critical_values["10%"],3),
@@ -1077,7 +1094,7 @@ with tab1:
                 with st.spinner("DF-GLS hesaplanıyor..."):
                     for var, s in VARIABLES.items():
                         for model, trend in [("Sabit", "c"), ("Sabit+Trend", "ct")]:
-                            d = DFGLS(s.dropna(), trend=trend, max_lags=max_lag)
+                            d = DFGLS(s.dropna(), trend=trend, max_lags=E.gecikme_ust(len(s.dropna()), max_lag))
                             rows.append({"Değişken": var, "Model": model,
                                          "İstatistik": round(d.stat,4), "p-value": round(d.pvalue,4),
                                          "n": d.nobs, "Optimal Lag": d.lags,
@@ -1101,7 +1118,7 @@ with tab1:
                 for var, s in VARIABLES.items():
                     for model, reg in [("Sabit Kırılma","c"),("Trend Kırılma","t"),("Her İkisi","ct")]:
                         try:
-                            stat, p, crit, _, bp = zivot_andrews(s.dropna(), maxlag=max_lag, regression=reg)  # (istatistik, p, kritik değerler, gecikme, kırılma indeksi)
+                            stat, p, crit, _, bp = zivot_andrews(s.dropna(), maxlag=E.gecikme_ust(len(s.dropna()), max_lag), regression=reg)  # (istatistik, p, kritik değerler, gecikme, kırılma indeksi)
                             try: bp_l = str(s.dropna().index[bp])[:10]
                             except: bp_l = str(bp)
                             rows.append({"Değişken": var, "Model": model,
@@ -1122,54 +1139,52 @@ with tab1:
             results_export["Zivot-Andrews"] = df_res
 
         elif test_d == "Fourier FADF/FKPSS":
-            from statsmodels.regression.linear_model import OLS
-            from statsmodels.tools.tools import add_constant
-            show_series_charts(VARIABLES)
-            show_correlation_heatmap(VARIABLES)
             rows_fadf, rows_fkpss = [], []
-            with st.spinner("Fourier testleri hesaplanıyor..."):
-                for var, series in VARIABLES.items():
-                    s = series.dropna().values
-                    T = len(s)
-                    t = np.arange(1, T+1)
-                    cos_t = np.cos(2 * np.pi * fourier_k_d * t / T)
-                    sin_t = np.sin(2 * np.pi * fourier_k_d * t / T)
-                    X = add_constant(np.column_stack([t, cos_t, sin_t]))
-                    try:
-                        resid = OLS(s, X).fit().resid
-                        stat, p, lag, nobs, crit, _ = adfuller(resid, maxlag=max_lag, autolag="AIC", regression="nc")
-                        rows_fadf.append({"Değişken": var, "k": fourier_k_d,
-                            "İstatistik": round(stat,4), "p-value": round(p,4),
-                            "Optimal Lag": lag, "n": nobs,
-                            "Krit.1%": round(crit["1%"],3), "Krit.5%": round(crit["5%"],3),
-                            "Krit.10%": round(crit["10%"],3),
-                            "Karar": karar_badge(p)})
-                    except Exception as e:
-                        rows_fadf.append({"Değişken": var, "Karar": f"Hata: {e}"})
-                    try:
-                        resid_k = OLS(s, X).fit().resid
-                        stat_k, p_k, lag_k, crit_k = kpss(resid_k, regression="c", nlags="auto")
-                        rows_fkpss.append({"Değişken": var, "k": fourier_k_d,
-                            "İstatistik": round(stat_k,4), "p-value": round(p_k,4), "Lag": lag_k,
-                            "Krit.1%": round(crit_k["1%"],3), "Krit.5%": round(crit_k["5%"],3),
-                            "Krit.10%": round(crit_k["10%"],3),
-                            "Karar": karar_badge(p_k, reverse=True)})
-                    except Exception as e:
-                        rows_fkpss.append({"Değişken": var, "Karar": f"Hata: {e}"})
-
-            df_fadf  = pd.DataFrame(rows_fadf)
-            df_fkpss = pd.DataFrame(rows_fkpss)
-            st.subheader(f"Fourier ADF (FADF) — k={fourier_k_d}")
-            st.caption(f"H0: Birim kök vardır  |  Fourier detrending  |  α = {alpha}")
+            with st.spinner("Fourier testleri hesaplanıyor; kritik değerler Monte Carlo simülasyonuyla üretiliyor (her seri birkaç saniye sürebilir)..."):
+                for var, s in VARIABLES.items():
+                    deg = tuple(s.dropna().values.tolist())
+                    for model, det in [("Sabit", "c"), ("Sabit+Trend", "ct")]:
+                        try:
+                            r = fadf_onbellek(deg, fourier_k_d, det, max_lag)
+                            rows_fadf.append({"Değişken": var, "Model": model, "k": fourier_k_d,
+                                "İstatistik": round(r["stat"], 4), "p-value": round(r["p"], 4), "Gecikme": r["gecikme"], "n": r["n"],
+                                "Krit.1%": round(r["kritik"]["1%"], 3), "Krit.5%": round(r["kritik"]["5%"], 3), "Krit.10%": round(r["kritik"]["10%"], 3),
+                                "Fourier F": round(r["F"], 4), "F p-value": round(r["F_p"], 4), "Karar": karar_badge(r["p"])})
+                        except Exception as e:
+                            rows_fadf.append({"Değişken": var, "Model": model, "Karar": f"Hata: {e}"})
+                        try:
+                            r2 = fkpss_onbellek(deg, fourier_k_d, det)
+                            rows_fkpss.append({"Değişken": var, "Model": model, "k": fourier_k_d,
+                                "İstatistik": round(r2["stat"], 4), "p-value": round(r2["p"], 4), "Bant": r2["bant"], "n": r2["n"],
+                                "Krit.1%": round(r2["kritik"]["1%"], 4), "Krit.5%": round(r2["kritik"]["5%"], 4), "Krit.10%": round(r2["kritik"]["10%"], 4),
+                                "Karar": karar_badge(r2["p"], reverse=True)})
+                        except Exception as e:
+                            rows_fkpss.append({"Değişken": var, "Model": model, "Karar": f"Hata: {e}"})
+            df_fadf, df_fkpss = pd.DataFrame(rows_fadf), pd.DataFrame(rows_fkpss)
+            st.subheader(f"Fourier ADF — Enders & Lee (2012), k = {fourier_k_d}")
+            st.caption(f"H0: Birim kök vardır (yumuşak kırılmalar Fourier terimleriyle modellenir)  |  Kritik değerler ve p: Monte Carlo (600 tekrar, verinin gözlem sayısı ve gecikme seçimiyle)  |  α = {alpha}")
             st.dataframe(df_fadf, width="stretch", hide_index=True)
             show_test_stat_chart(df_fadf, "ADF")
-            show_interpretation("ADF", df_fadf)
-            st.subheader(f"Fourier KPSS (FKPSS) — k={fourier_k_d}")
-            st.caption(f"H0: Seri durağandır  |  p < α → Durağan değil  |  α = {alpha}")
+            sat = []
+            for _, r in df_fadf.iterrows():
+                if pd.isna(r.get("p-value")):
+                    continue
+                dur = "durağandır" if r["p-value"] <= alpha else "birim kök içerir (durağan değildir)"
+                fk = ("Fourier terimleri anlamlı (F p = " + p_yaz(r["F p-value"]) + "); yumuşak kırılmalı model uygundur." if r["F p-value"] <= alpha
+                      else "Fourier terimleri anlamlı değil (F p = " + p_yaz(r["F p-value"]) + "); standart ADF testi tercih edilmelidir.")
+                sat.append(f"**{r['Değişken']} / {r['Model']}:** t = {r['İstatistik']:.4f}, p = {p_yaz(r['p-value'])}. Seri {dur}. {fk}")
+            yorum_goster("Fourier ADF Testi", sat)
+            st.subheader(f"Fourier KPSS — Becker, Enders & Lee (2006), k = {fourier_k_d}")
+            st.caption(f"H0: Seri (yumuşak kırılmalar etrafında) durağandır  |  Büyük değerler H0'ı reddeder  |  α = {alpha}")
             st.dataframe(df_fkpss, width="stretch", hide_index=True)
-            show_test_stat_chart(df_fkpss, "KPSS")
-            show_interpretation("KPSS", df_fkpss)
-            results_export["FADF"]  = df_fadf
+            sat = []
+            for _, r in df_fkpss.iterrows():
+                if pd.isna(r.get("p-value")):
+                    continue
+                sat.append(f"**{r['Değişken']} / {r['Model']}:** istatistik = {r['İstatistik']:.4f}, p = {p_yaz(r['p-value'])}. "
+                           + ("H₀ reddedilemedi; seri durağandır." if r["p-value"] > alpha else "H₀ reddedildi; seri durağan değildir."))
+            yorum_goster("Fourier KPSS Testi", sat, "Fourier ADF ve Fourier KPSS aynı sonucu verdiğinde karar daha güvenilirdir.")
+            results_export["FADF"] = df_fadf
             results_export["FKPSS"] = df_fkpss
 
         if results_export:
@@ -1201,6 +1216,12 @@ with tab2:
     else:
         pairs = [(x_sec, y_sec)]
 
+    c_a, c_b = st.columns([3, 2])
+    with c_a:
+        fark_al = st.checkbox("Durağan olmayan serilerin farkını otomatik al (Granger ve Breitung-Candelon için)", value=True, key="ned_fark",
+                              help="Granger testi durağan seriler gerektirir. Seri ADF testine göre durağan değilse birinci farkı kullanılır. Toda-Yamamoto ve ECM bu seçenekten etkilenmez.")
+    with c_b:
+        kriter = st.radio("Gecikme seçimi", ["AIC", "BIC"], horizontal=True, key="ned_kriter")
     run_n = st.button("▶ Testi Çalıştır", key="run_ned")
 
     if run_n:
@@ -1210,22 +1231,19 @@ with tab2:
             rows = []
             with st.spinner("Granger hesaplanıyor..."):
                 for x_name, y_name in pairs:
-                    x = VARIABLES[x_name]; y = VARIABLES[y_name]
-                    data = pd.concat([y, x], axis=1).dropna()
-                    best_lag, best_p, best_f = 1, 1.0, 0.0
-                    for lag in range(1, min(max_lag+1, len(data)//4)):
-                        try:
-                            res = grangercausalitytests(data, maxlag=lag, verbose=False)
-                            p = res[lag]["ssr_ftest"][1]; f = res[lag]["ssr_ftest"][0]
-                            if p < best_p: best_lag, best_p, best_f = lag, p, f
-                        except: pass
-                    n_obs = len(data) - best_lag
-                    rows.append({"X → Y": f"{x_name} → {y_name}", "Lag": best_lag,
-                                 "F-stat": round(best_f,4), "p-value": round(best_p,4),
-                                 "df2": n_obs-best_lag-1, "Karar": karar_badge(best_p)})
+                    try:
+                        d, fark = E.hazirla_cift(VARIABLES[y_name], VARIABLES[x_name], alpha, fark_al)
+                        F, p, lag, df1, df2 = E.granger(d["y"], d["x"], max_lag, kriter.lower())
+                        kul = ", ".join(("Δ" if c in fark else "") + (y_name if c == "y" else x_name) for c in ["y", "x"])
+                        rows.append({"X → Y": f"{x_name} → {y_name}", "Kullanılan (Y, X)": kul, "Gecikme": lag,
+                                     "F-stat": round(F, 4), "p-value": round(p, 4), "sd": f"({df1}, {df2})", "Karar": karar_badge(p)})
+                    except Exception as e:
+                        rows.append({"X → Y": f"{x_name} → {y_name}", "Karar": f"Hata: {e}"})
             df_res = pd.DataFrame(rows)
             st.subheader("Granger Nedensellik Testi")
-            st.caption(f"H0: X, Y'nin Granger nedeni değildir  |  α = {alpha}")
+            st.caption(f"H0: X, Y'nin Granger nedeni değildir  |  Gecikme: {kriter} ile VAR üzerinden  |  α = {alpha}")
+            if not fark_al:
+                st.warning("Durağan olmayan serilerde Granger testi yanıltıcı sonuç verebilir. Fark alma seçeneğini açın ya da Toda-Yamamoto testini kullanın.")
             st.dataframe(df_res, width="stretch", hide_index=True)
             show_test_stat_chart(df_res, "Granger")
             show_interpretation("Granger", df_res)
@@ -1280,80 +1298,72 @@ with tab2:
             results_export["Hsiao"] = df_res
 
         elif test_n == "Engle-Granger ECM":
-            rows = []
-            with st.spinner("ECM Nedensellik hesaplanıyor..."):
+            rows, sat = [], []
+            with st.spinner("ECM nedensellik hesaplanıyor..."):
                 for x_name, y_name in pairs:
-                    x = VARIABLES[x_name]; y = VARIABLES[y_name]
                     try:
-                        _, p_coint, _ = coint(y.dropna(), x.dropna())
-                        reg = OLS(y, add_constant(x)).fit()
-                        ecm_resid = reg.resid
-                        dy = y.diff().dropna(); dx = x.diff().dropna()
-                        ecm_lag = ecm_resid.shift(1).dropna()
-                        idx = dy.index.intersection(dx.index).intersection(ecm_lag.index)
-                        endog = dy.loc[idx]
-                        exog = add_constant(pd.concat([dx.loc[idx], ecm_lag.loc[idx]], axis=1))
-                        fit = OLS(endog, exog).fit()
-                        t = fit.tvalues.iloc[-1]; p = fit.pvalues.iloc[-1]
-                        rows.append({"X → Y": f"{x_name} → {y_name}",
-                                     "ECM t-stat": round(t,4), "p-value (ECM)": round(p,4),
-                                     "p-value (Coint)": round(p_coint,4), "n": len(idx),
-                                     "Karar": karar_badge(p)})
+                        r = E.ecm_nedensellik(VARIABLES[y_name], VARIABLES[x_name], max_lag)
+                        uzun = r["lambda"] < 0 and r["p_uzun"] <= alpha
+                        kisa = r["p_kisa"] <= alpha
+                        rows.append({"X → Y": f"{x_name} → {y_name}", "Eşbütünleşme p (EG)": round(r["p_coint"], 4), "Gecikme": r["gecikme"],
+                                     "λ (ECT)": round(r["lambda"], 4), "t (ECT)": round(r["t"], 4), "p (uzun dönem)": round(r["p_uzun"], 4),
+                                     "F (kısa dönem)": round(r["F_kisa"], 4), "p (kısa dönem)": round(r["p_kisa"], 4), "n": r["n"],
+                                     "Uzun dönem": "🟢 Var" if uzun else "🔴 Yok", "Kısa dönem": "🟢 Var" if kisa else "🔴 Yok"})
+                        cumle = f"**{x_name} → {y_name}:** hata düzeltme katsayısı λ = {r['lambda']:.4f} (p = {p_yaz(r['p_uzun'])}). "
+                        if uzun:
+                            cumle += f"Katsayı negatif ve anlamlı: uzun dönemde {x_name}'den {y_name}'ye nedensellik vardır; dengeden sapmaların her dönem yaklaşık %{min(100, abs(r['lambda']) * 100):.0f} kadarı düzeltilir. "
+                        elif r["lambda"] >= 0:
+                            cumle += "Katsayı negatif değil; dengeye dönüş mekanizması yoktur, uzun dönem nedensellik desteklenmez. "
+                        else:
+                            cumle += "Katsayı anlamlı değil; uzun dönem nedensellik bulunamadı. "
+                        cumle += f"Kısa dönemde gecikmeli Δ{x_name} terimleri {'ortak olarak anlamlıdır (F p = ' + p_yaz(r['p_kisa']) + ')' if kisa else 'anlamlı değildir (F p = ' + p_yaz(r['p_kisa']) + ')'}."
+                        if r["p_coint"] > alpha:
+                            cumle += " Not: Engle-Granger testine göre seriler eşbütünleşik değil; ECM yorumu bu durumda geçerli değildir."
+                        sat.append(cumle)
                     except Exception as e:
-                        rows.append({"X → Y": f"{x_name} → {y_name}", "Karar": f"Hata: {e}"})
+                        rows.append({"X → Y": f"{x_name} → {y_name}", "Uzun dönem": f"Hata: {e}"})
             df_res = pd.DataFrame(rows)
-            st.subheader("Engle-Granger ECM Nedensellik Testi")
-            st.caption(f"H0: Uzun dönem nedensellik yoktur  |  α = {alpha}")
+            st.subheader("Engle-Granger Hata Düzeltme Modeli ile Nedensellik")
+            st.caption(f"ΔY_t = c + λ·ECT_(t-1) + Σ γ·ΔY_(t-i) + Σ θ·ΔX_(t-i) + e  |  Uzun dönem: λ < 0 ve anlamlı  |  Kısa dönem: θ'lar ortak olarak anlamlı  |  Gecikme: AIC  |  α = {alpha}")
             st.dataframe(df_res, width="stretch", hide_index=True)
-            show_test_stat_chart(df_res, "ECM Nedensellik")
-            show_interpretation("ECM Nedensellik", df_res)
+            yorum_goster("Hata Düzeltme Modeli ile Nedensellik", sat)
             results_export["ECM_Nedensellik"] = df_res
 
         elif test_n == "Breitung-Candelon":
-            try:
-                from scipy.stats import chi2 as chi2_dist
-                freqs = [np.pi/6, np.pi/4, np.pi/2, np.pi]
-                freq_labels = ["π/6 (uzun dönem)", "π/4 (orta dönem)", "π/2 (kısa dönem)", "π (çok kısa)"]
-                rows = []
-                with st.spinner("Breitung-Candelon hesaplanıyor..."):
-                    for x_name, y_name in pairs:
-                        x = VARIABLES[x_name]; y = VARIABLES[y_name]
-                        try:
-                            var_m = VAR(pd.concat([y,x],axis=1).dropna())
-                            p_opt = max(1, var_m.select_order(maxlags=min(max_lag,8)).aic)
-                        except: p_opt = 2
-                        dy = y.diff().dropna(); dx = x.diff().dropna()
-                        T2 = min(len(dy), len(dx))
-                        dy = dy.iloc[-T2:]; dx = dx.iloc[-T2:]
-                        for freq, flabel in zip(freqs, freq_labels):
-                            try:
-                                cos_t = np.cos(freq * np.arange(1, T2+1))
-                                sin_t = np.sin(freq * np.arange(1, T2+1))
-                                lags_y = np.column_stack([dy.values[p_opt-k:T2-k] for k in range(1,p_opt+1)])
-                                lags_x = np.column_stack([dx.values[p_opt-k:T2-k] for k in range(1,p_opt+1)])
-                                cos_r = cos_t[p_opt:]; sin_r = sin_t[p_opt:]
-                                endog = dy.values[p_opt:]
-                                exog_r = add_constant(np.column_stack([lags_y, lags_x]))
-                                exog_u = add_constant(np.column_stack([lags_y, lags_x, cos_r, sin_r]))
-                                rss_r = OLS(endog, exog_r).fit().ssr
-                                rss_u = OLS(endog, exog_u).fit().ssr
-                                n_obs = len(endog)
-                                chi2 = n_obs * (rss_r - rss_u) / rss_u
-                                p_val = 1 - chi2_dist.cdf(chi2, df=2)
-                                rows.append({"X → Y": f"{x_name} → {y_name}", "Frekans": flabel,
-                                             "Chi2": round(chi2,4), "p-value": round(p_val,4),
-                                             "Lag": p_opt, "Karar": karar_badge(p_val)})
-                            except Exception as e:
-                                rows.append({"X → Y": f"{x_name} → {y_name}", "Frekans": flabel, "Karar": f"Hata: {e}"})
-                df_res = pd.DataFrame(rows)
-                st.subheader("Breitung-Candelon Frekans Alanı Nedensellik")
-                st.caption(f"H0: ω frekansında X, Y'nin nedeni değildir  |  α = {alpha}")
-                st.dataframe(df_res, width="stretch", hide_index=True)
-                show_test_stat_chart(df_res, "Breitung-Candelon")
-                show_interpretation("Breitung-Candelon", df_res)
-                results_export["Breitung-Candelon"] = df_res
-            except ImportError:
-                st.error("scipy kütüphanesi gerekli: `python.exe -m pip install scipy`")
+            secilen = [("Uzun dönem", np.pi / 6), ("Orta dönem", np.pi / 4), ("Kısa dönem", np.pi / 2), ("Çok kısa dönem", 2 * np.pi / 3)]
+            izgara = np.linspace(0.05, np.pi - 0.05, 80)
+            rows, egriler, sat = [], [], []
+            with st.spinner("Breitung-Candelon hesaplanıyor..."):
+                for x_name, y_name in pairs:
+                    try:
+                        d, fark = E.hazirla_cift(VARIABLES[y_name], VARIABLES[x_name], alpha, fark_al)
+                        p_lag = max(3, E.var_gecikme(d, E.gecikme_ust(len(d), max_lag), kriter.lower()))
+                        for (ad_f, w), (_, F, pv, q, sd) in zip(secilen, E.breitung_candelon(d["y"], d["x"], p_lag, [w for _, w in secilen])):
+                            rows.append({"X → Y": f"{x_name} → {y_name}", "Frekans": f"{ad_f} (ω = {w:.3f}, ≈{2 * np.pi / w:.0f} dönem)",
+                                         "F": round(F, 4), "p-value": round(pv, 4), "sd": f"({q}, {sd})", "Gecikme": p_lag,
+                                         "Seri": ", ".join(("Δ" if c in fark else "") + (y_name if c == "y" else x_name) for c in ["y", "x"]),
+                                         "Karar": karar_badge(pv)})
+                        egriler.append((f"{x_name} → {y_name}", [r[2] for r in E.breitung_candelon(d["y"], d["x"], p_lag, izgara)]))
+                        anl = [ad_f.lower() for (ad_f, w), r in zip(secilen, E.breitung_candelon(d["y"], d["x"], p_lag, [w for _, w in secilen])) if r[2] <= alpha]
+                        sat.append(f"**{x_name} → {y_name}:** " + (f"nedensellik {', '.join(anl)} frekanslarında anlamlıdır." if anl else "incelenen frekansların hiçbirinde anlamlı nedensellik bulunamadı."))
+                    except Exception as e:
+                        rows.append({"X → Y": f"{x_name} → {y_name}", "Karar": f"Hata: {e}"})
+            df_res = pd.DataFrame(rows)
+            st.subheader("Breitung-Candelon (2006) Frekans Alanında Nedensellik")
+            st.caption(f"H0: ω frekansında X, Y'nin nedeni değildir (Σβₖcos(kω) = Σβₖsin(kω) = 0)  |  Gecikme ≥ 3, {kriter}  |  Periyot = 2π/ω  |  α = {alpha}")
+            st.dataframe(df_res, width="stretch", hide_index=True)
+            if egriler:
+                fig = go.Figure()
+                for i, (ad_c, pv) in enumerate(egriler[:6]):
+                    fig.add_trace(go.Scatter(x=izgara, y=pv, name=ad_c, line=dict(color=PALETTE[i % len(PALETTE)], width=2)))
+                fig.add_hline(y=alpha, line_color="#f3b235", line_dash="dash", annotation_text=f"α = {alpha}")
+                fig.update_layout(paper_bgcolor="#0E1526", plot_bgcolor="#121B30", font=dict(color="#F3F3F4", size=11), height=320,
+                                  xaxis=dict(title="Frekans ω (sol: uzun dönem, sağ: kısa dönem)", gridcolor="rgba(176,141,87,0.06)"),
+                                  yaxis=dict(title="p-değeri", range=[0, 1], gridcolor="rgba(176,141,87,0.06)"),
+                                  legend=dict(bgcolor="#18223A"), margin=dict(l=48, r=16, t=16, b=48))
+                st.plotly_chart(fig, width="stretch", key=_next_key())
+            yorum_goster("Frekans Alanında Nedensellik", sat, "Eğrinin α çizgisinin altında kaldığı frekanslarda nedensellik anlamlıdır.")
+            results_export["Breitung-Candelon"] = df_res
 
         if results_export:
             excel_bytes = df_to_excel(results_export)
@@ -1373,6 +1383,7 @@ with tab3:
 
     if test_e == "Johansen":
         selected_vars = st.multiselect("Değişkenleri Seç (en az 2)", VAR_NAMES, default=VAR_NAMES)
+        joh_det_ad = st.selectbox("Deterministik terim", ["Sabit (kısıtsız)", "Sabit yok", "Sabit ve doğrusal trend"], key="joh_det")
     else:
         col1, col2 = st.columns(2)
         with col1:
@@ -1409,52 +1420,43 @@ with tab3:
             results_export["Engle-Granger"] = df_res
 
         elif test_e == "Johansen":
-            from statsmodels.tsa.vector_ar.vecm import coint_johansen
             if len(selected_vars) < 2:
                 st.error("En az 2 değişken seçin.")
             else:
+                det = {"Sabit (kısıtsız)": 0, "Sabit yok": -1, "Sabit ve doğrusal trend": 1}[joh_det_ad]
                 with st.spinner("Johansen hesaplanıyor..."):
                     try:
                         data = df_raw[selected_vars].dropna()
-                        res = coint_johansen(data, det_order=0, k_ar_diff=1)
-                        rows = []
-                        for r in range(res.lr1.shape[0]):
-                            trace = res.lr1[r]; maxeig = res.lr2[r]
-                            cv_tr = res.cvt[r,1]; cv_mx = res.cvm[r,1]
-                            rows.append({"H0 (r ≤)": r,
-                                         "Trace Stat": round(trace,4), "CV Trace 5%": round(cv_tr,3),
-                                         "Trace Karar": "🟢 Ret" if trace > cv_tr else "🔴 Red Edilemedi",
-                                         "MaxEig Stat": round(maxeig,4), "CV MaxEig 5%": round(cv_mx,3),
-                                         "MaxEig Karar": "🟢 Ret" if maxeig > cv_mx else "🔴 Red Edilemedi"})
-                        df_res = pd.DataFrame(rows)
+                        df_res, r_iz, r_mx, k = E.johansen(data, max_lag, det, alpha)
                         st.subheader("Johansen Eşbütünleşme Testi")
-                        st.caption(f"H0: En fazla r adet koentegrasyon vektörü var  |  α = {alpha}")
+                        st.caption(f"H0: Eşbütünleşme rankı en fazla r'dir  |  Deterministik: {joh_det_ad}  |  VAR gecikmesi (AIC) = {k + 1}, fark gecikmesi = {k}  |  α = {alpha}")
                         st.dataframe(df_res, width="stretch", hide_index=True)
-                        show_test_stat_chart(df_res, "Johansen")
-                        show_interpretation("Johansen", df_res)
+                        yorum_goster("Johansen Eşbütünleşme Testi", [
+                            f"İz testine göre eşbütünleşme vektörü sayısı: **{r_iz}**.",
+                            f"Maksimum özdeğer testine göre: **{r_mx}**.",
+                            ("Seriler arasında uzun dönem ilişki vardır; VECM ile modellenebilir." if max(r_iz, r_mx) > 0 else "Seriler arasında eşbütünleşme bulunamadı; farkları alınmış VAR modeli uygundur."),
+                        ], "İki test farklı sonuç verirse literatürde genellikle iz testi esas alınır.")
                         results_export["Johansen"] = df_res
                     except Exception as e:
                         st.error(f"Hata: {e}")
 
         elif test_e == "Phillips-Ouliaris":
-            rows = []
+            rows, sat = [], []
             with st.spinner("Phillips-Ouliaris hesaplanıyor..."):
                 for x_name, y_name in pairs_e:
-                    x = VARIABLES[x_name]; y = VARIABLES[y_name]
                     try:
-                        stat, p, crit = coint(y.dropna(), x.dropna(), trend="c")
-                        rows.append({"Y ~ X": f"{y_name} ~ {x_name}",
-                                     "İstatistik": round(stat,4), "p-value": round(p,4),
-                                     "Krit.1%": round(crit[0],3), "Krit.5%": round(crit[1],3),
-                                     "Krit.10%": round(crit[2],3), "Karar": karar_badge_coint(p)})
+                        stat, p, cv = E.phillips_ouliaris(VARIABLES[y_name], VARIABLES[x_name], "Zt")
+                        rows.append({"Y ~ X": f"{y_name} ~ {x_name}", "Zt istatistiği": round(stat, 4), "p-value": round(p, 4),
+                                     "Krit.1%": round(cv[1], 3), "Krit.5%": round(cv[5], 3), "Krit.10%": round(cv[10], 3),
+                                     "Karar": karar_badge_coint(p)})
+                        sat.append(f"**{y_name} ~ {x_name}:** Zt = {stat:.4f}, p = {p_yaz(p)}. " + ("Eşbütünleşme vardır." if p <= alpha else "Eşbütünleşme bulunamadı."))
                     except Exception as e:
                         rows.append({"Y ~ X": f"{y_name} ~ {x_name}", "Karar": f"Hata: {e}"})
             df_res = pd.DataFrame(rows)
-            st.subheader("Phillips-Ouliaris Eşbütünleşme Testi")
-            st.caption(f"H0: Eşbütünleşme yoktur  |  Artık tabanlı  |  α = {alpha}")
+            st.subheader("Phillips-Ouliaris Eşbütünleşme Testi (Zt)")
+            st.caption(f"H0: Eşbütünleşme yoktur  |  Artıklara parametrik olmayan (Newey-West) düzeltme  |  α = {alpha}")
             st.dataframe(df_res, width="stretch", hide_index=True)
-            show_test_stat_chart(df_res, "Phillips-Ouliaris")
-            show_interpretation("Phillips-Ouliaris", df_res)
+            yorum_goster("Phillips-Ouliaris Testi", sat)
             results_export["Phillips-Ouliaris"] = df_res
 
         elif test_e == "Gregory-Hansen":
@@ -1482,10 +1484,10 @@ with tab3:
                                 else:
                                     X = add_constant(np.column_stack([x_s, du, x_s*du]))
                                 resid = OLS(y_s, X).fit().resid
-                                adf_s = adfuller(resid, maxlag=max_lag, autolag="AIC", regression="nc")[0]
+                                adf_s = adfuller(resid, maxlag=E.gecikme_ust(T, max_lag), autolag="AIC", regression="n")[0]
                                 if adf_s < min_stat: min_stat, min_bp = adf_s, bp
                             crit = GH_CRIT[model_label]
-                            k = "🟢 Ret (Kırılmalı Eşbütünleşme Var)" if min_stat < crit["5%"] else "🔴 Red Edilemedi"
+                            k = "🟢 Ret (Kırılmalı Eşbütünleşme Var)" if min_stat < crit[{0.01: "1%", 0.05: "5%", 0.10: "10%"}[alpha]] else "🔴 Red Edilemedi"
                             try: bp_label = str(idx[min_bp])[:10]
                             except: bp_label = str(min_bp)
                             rows.append({"Y ~ X": f"{y_name} ~ {x_name}", "Model": model_label,
@@ -1503,43 +1505,33 @@ with tab3:
             results_export["Gregory-Hansen"] = df_res
 
         elif test_e == "ARDL Bounds":
-            PSS = {"1%": {"I0":6.84,"I1":7.84}, "5%": {"I0":4.94,"I1":5.73}, "10%": {"I0":4.04,"I1":4.78}}
-            from scipy.stats import f as f_dist
-            rows = []
-            with st.spinner("ARDL Bounds hesaplanıyor..."):
+            rows, sat = [], []
+            yuzde = {0.10: 90, 0.05: 95, 0.01: 99}[alpha]
+            with st.spinner("ARDL sınır testi hesaplanıyor (gecikmeler AIC ile seçiliyor)..."):
                 for x_name, y_name in pairs_e:
-                    x = VARIABLES[x_name]; y = VARIABLES[y_name]
                     try:
-                        dy = y.diff().dropna(); dx = x.diff().dropna()
-                        y_lag = y.shift(1).dropna(); x_lag = x.shift(1).dropna()
-                        idx = dy.index.intersection(dx.index).intersection(y_lag.index).intersection(x_lag.index)
-                        endog = dy.loc[idx]
-                        p_opt = min(4, len(idx)//8)
-                        cols = [y_lag.loc[idx], x_lag.loc[idx]]
-                        for p in range(1, p_opt+1):
-                            cols.append(dy.shift(p).loc[idx])
-                            cols.append(dx.shift(p).loc[idx])
-                        exog = add_constant(pd.concat(cols, axis=1).dropna())
-                        endog = endog.loc[exog.index]
-                        fit_u = OLS(endog, exog).fit()
-                        fit_r = OLS(endog, exog.iloc[:,2:]).fit()
-                        f_stat = ((fit_r.ssr - fit_u.ssr)/2) / (fit_u.ssr/fit_u.df_resid)
-                        p_val = 1 - f_dist.cdf(f_stat, 2, fit_u.df_resid)
-                        cv_i0 = PSS["5%"]["I0"]; cv_i1 = PSS["5%"]["I1"]
-                        if f_stat > cv_i1: k = "🟢 Eşbütünleşme Var"
-                        elif f_stat < cv_i0: k = "🔴 Eşbütünleşme Yok"
-                        else: k = "🟡 Sonuçsuz Bölge"
-                        rows.append({"Y (Bağımlı)": y_name, "X (Bağımsız)": x_name,
-                                     "F-stat": round(f_stat,4), "p-value": round(p_val,4),
-                                     "CV I(0) 5%": cv_i0, "CV I(1) 5%": cv_i1, "Karar": k})
+                        r = E.ardl_sinir(VARIABLES[y_name], VARIABLES[x_name], max_lag)
+                        alt, ust = r["kritik"][yuzde]
+                        if r["p_ust"] <= alpha:
+                            k = "🟢 Eşbütünleşme Var"
+                        elif r["p_alt"] > alpha:
+                            k = "🔴 Eşbütünleşme Yok"
+                        else:
+                            k = "🟡 Sonuçsuz Bölge"
+                        rows.append({"Y (Bağımlı)": y_name, "X (Bağımsız)": x_name, "ARDL(p, q)": f"({r['gecikme'][0]}, {r['gecikme'][1]})",
+                                     "F-stat": round(r["F"], 4), f"I(0) sınırı %{yuzde}": round(alt, 3), f"I(1) sınırı %{yuzde}": round(ust, 3),
+                                     "p (I(0))": round(r["p_alt"], 4), "p (I(1))": round(r["p_ust"], 4), "Karar": k})
+                        sat.append(f"**{y_name} ← {x_name}:** F = {r['F']:.4f}; %{yuzde} sınırları {alt:.3f} – {ust:.3f}. " + {
+                            "🟢 Eşbütünleşme Var": "F üst sınırı aşıyor; seriler I(0) ya da I(1) olsa da uzun dönem ilişki vardır.",
+                            "🔴 Eşbütünleşme Yok": "F alt sınırın altında; uzun dönem ilişki yoktur.",
+                            "🟡 Sonuçsuz Bölge": "F iki sınır arasında; karar için serilerin entegrasyon derecesine bakılmalıdır."}[k])
                     except Exception as e:
                         rows.append({"Y (Bağımlı)": y_name, "X (Bağımsız)": x_name, "Karar": f"Hata: {e}"})
             df_res = pd.DataFrame(rows)
-            st.subheader("ARDL Bounds Testi — Pesaran, Shin & Smith (2001)")
-            st.caption(f"H0: Seviyede uzun dönem ilişki yoktur  |  α = {alpha}")
+            st.subheader("ARDL Sınır Testi — Pesaran, Shin & Smith (2001)")
+            st.caption(f"H0: Seviyede uzun dönem ilişki yoktur  |  Durum III: kısıtsız sabit, trend yok  |  Kritik değer ve p: sonlu örneklem simülasyonu  |  α = {alpha}")
             st.dataframe(df_res, width="stretch", hide_index=True)
-            show_test_stat_chart(df_res, "ARDL Bounds")
-            show_interpretation("ARDL Bounds", df_res)
+            yorum_goster("ARDL Sınır Testi", sat, "ARDL sınır testi, serilerin I(2) olmadığını varsayar.")
             results_export["ARDL_Bounds"] = df_res
 
         if results_export:
@@ -1566,6 +1558,7 @@ with tab4:
         with col1: p_order = st.slider("p (AR)", 0, 5, 1)
         with col2: d_order = st.slider("d (Fark)", 0, 2, 1)
         with col3: q_order = st.slider("q (MA)", 0, 5, 1)
+        arima_oto = st.checkbox("p ve q'yu otomatik seç (AIC, 0–3 arası)", value=False, key="arima_oto")
         sarima_on = st.checkbox("SARIMA (Mevsimsel)", value=False)
         if sarima_on:
             col4, col5, col6, col7 = st.columns(4)
@@ -1587,12 +1580,22 @@ with tab4:
         vecm_k = st.slider("Gecikme (k)", 1, 8, 2, key="vecm_k")
         vecm_r = st.slider("Koentegrasyon Rankı (r)", 1, max(1,len(VAR_NAMES)-1), 1, key="vecm_r")
         forecast_h_vecm = st.slider("Öngörü Ufku (dönem)", 1, 24, 8, key="vecm_fh")
+        if len(selected_vecm_vars) >= 2:
+            try:
+                from statsmodels.tsa.vector_ar.vecm import select_coint_rank, select_order as vecm_select_order
+                _d = df_raw[selected_vecm_vars].dropna()
+                _k = max(1, int(vecm_select_order(_d, maxlags=E.gecikme_ust(len(_d), 8), deterministic="ci").aic))
+                _r = select_coint_rank(_d, 0, _k, signif=0.05).rank
+                st.caption(f"Öneri: gecikme k = {_k} (AIC), eşbütünleşme rankı r = {_r} (Johansen iz testi, %5)." + (" Rank 0 çıktı; VECM yerine farkları alınmış VAR daha uygundur." if _r == 0 else ""))
+            except Exception:
+                pass
 
     elif test_t == "ARCH / GARCH":
         var_garch = st.selectbox("Değişken", VAR_NAMES, key="garch_var")
         col1, col2 = st.columns(2)
-        with col1: garch_p = st.slider("p (GARCH)", 1, 3, 1, key="gp")
-        with col2: garch_q = st.slider("q (ARCH)", 1, 3, 1, key="gq")
+        garch_tur = st.radio("Seri türü", ["Seviye ya da fiyat (yüzde getiri hesaplanır)", "Zaten getiri ya da değişim (olduğu gibi kullan)"], key="garch_tur")
+        with col1: garch_p = st.slider("ARCH terimi sayısı (p)", 1, 3, 1, key="gp")
+        with col2: garch_q = st.slider("GARCH terimi sayısı (q)", 1, 3, 1, key="gq")
         garch_dist = st.selectbox("Hata Dağılımı", ["normal","t","skewt"], key="gdist")
 
 
@@ -1616,6 +1619,18 @@ with tab4:
                                         enforce_invertibility=False)
                         model_name = f"SARIMA({p_order},{d_order},{q_order})({P_s},{D_s},{Q_s})[{m_s}]"
                     else:
+                        if arima_oto:
+                            en_iyi = None
+                            for pp in range(4):
+                                for qq in range(4):
+                                    try:
+                                        f_ = ARIMA(series, order=(pp, d_order, qq)).fit()
+                                        if en_iyi is None or f_.aic < en_iyi[0]:
+                                            en_iyi = (f_.aic, pp, qq)
+                                    except Exception:
+                                        pass
+                            if en_iyi:
+                                p_order, q_order = en_iyi[1], en_iyi[2]
                         model = ARIMA(series, order=(p_order,d_order,q_order))
                         model_name = f"ARIMA({p_order},{d_order},{q_order})"
 
@@ -1678,6 +1693,15 @@ with tab4:
                 st.subheader("Artıklar")
                 st.plotly_chart(fig2, width="stretch", key=_next_key())
 
+                # Artık tanıları
+                from statsmodels.stats.diagnostic import acorr_ljungbox
+                r_ = resid.dropna().iloc[max(d_order, 1):]
+                lb_lag = max(1, min(10, len(r_) // 5))
+                lb_p = float(acorr_ljungbox(r_, lags=[lb_lag], return_df=True)["lb_pvalue"].iloc[0])
+                st.markdown(f"**Artık otokorelasyonu (Ljung-Box, {lb_lag} gecikme):** p = {p_yaz(lb_p)}. "
+                            + ("Artıklarda anlamlı otokorelasyon yok; model yeterli görünüyor." if lb_p > alpha
+                               else "Artıklarda otokorelasyon var; model sırası artırılmalı ya da mevsimsellik eklenmeli."))
+
                 # Öngörü tablosu
                 fc_df = pd.DataFrame({
                     "Dönem": range(1, forecast_h+1),
@@ -1713,6 +1737,14 @@ with tab4:
                     col1.metric("Optimal Lag (AIC)", opt_lag)
                     col2.metric("AIC", f"{fit.aic:.2f}")
                     col3.metric("Değişken Sayısı", len(selected_var_vars))
+                    st.markdown("**Kararlılık:** " + ("tüm kökler birim çemberin içinde; model kararlıdır." if fit.is_stable()
+                                else "model kararlı değil. Seriler durağan değilse farklarını kullanın ya da eşbütünleşme varsa VECM'i deneyin."))
+                    try:
+                        w = fit.test_whiteness(nlags=max(opt_lag + 2, 10))
+                        st.markdown(f"**Artık otokorelasyonu (Portmanteau, {max(opt_lag + 2, 10)} gecikme):** p = {p_yaz(w.pvalue)}. "
+                                    + ("Artıklar beyaz gürültü; gecikme sayısı yeterli." if w.pvalue > alpha else "Artıklarda otokorelasyon var; gecikme sayısını artırmayı deneyin."))
+                    except Exception:
+                        pass
 
                     # Öngörü grafiği
                     fig = go.Figure()
@@ -1807,8 +1839,14 @@ with tab4:
         elif test_t == "ARCH / GARCH":
             from arch import arch_model
             series = VARIABLES[var_garch].dropna()
-            returns = series.pct_change().dropna() * 100
-            show_series_charts({f"{var_garch} (getiri %)": returns})
+            if garch_tur.startswith("Seviye"):
+                if (series <= 0).any():
+                    st.error("Seride sıfır ya da negatif değer var; yüzde getiri hesaplanamaz. Seri zaten bir değişim oranıysa 'Zaten getiri' seçeneğini kullanın.")
+                    st.stop()
+                returns = series.pct_change().dropna() * 100
+            else:
+                returns = series
+            show_series_charts({f"{var_garch} ({'getiri %' if garch_tur.startswith('Seviye') else 'seri'})": returns})
             try:
                 with st.spinner("GARCH modeli tahmin ediliyor..."):
                     am = arch_model(returns, vol="Garch", p=garch_p, q=garch_q, dist=garch_dist)
@@ -1818,7 +1856,12 @@ with tab4:
                 col1.metric("AIC", f"{res.aic:.2f}")
                 col2.metric("BIC", f"{res.bic:.2f}")
                 col3.metric("Log-Likelihood", f"{res.loglikelihood:.2f}")
-                col4.metric("Model", f"GARCH({garch_p},{garch_q})")
+                col4.metric("Model", f"GARCH (ARCH={garch_p}, GARCH={garch_q})")
+                _a = sum(v for k_, v in res.params.items() if k_.startswith("alpha"))
+                _b = sum(v for k_, v in res.params.items() if k_.startswith("beta"))
+                st.markdown(f"**Kalıcılık (Σα + Σβ):** {_a + _b:.4f}. " + (
+                    f"Şoklar yavaş sönümlenir; yarı ömür ≈ {np.log(0.5) / np.log(_a + _b):.1f} dönem." if 0 < _a + _b < 1
+                    else "Değer 1'e eşit ya da büyük; oynaklık süreci durağan değil (IGARCH benzeri), yorumda dikkatli olun."))
 
                 # Koşullu varyans grafiği
                 cond_vol = res.conditional_volatility
@@ -1841,7 +1884,7 @@ with tab4:
                     yaxis2=dict(title="Volatilite", overlaying="y", side="right", tickfont=dict(size=10, color="#f3b235"), gridcolor="rgba(0,0,0,0)"),
                     margin=dict(l=48,r=64,t=16,b=40), height=340,
                 )
-                st.subheader(f"GARCH({garch_p},{garch_q}) — Koşullu Volatilite")
+                st.subheader("GARCH — Koşullu Volatilite")
                 st.plotly_chart(fig, width="stretch", key=_next_key())
 
                 # Parametre tablosu
@@ -1870,225 +1913,98 @@ with tab4:
 # TAB 5: PANEL VERİ
 # ═══════════════════════════════════════════════════════
 with tab5:
-    from statsmodels.tsa.stattools import adfuller, coint
-    from statsmodels.regression.linear_model import OLS
-    from statsmodels.tools.tools import add_constant
-    st.info("**Panel veri biçimi (geniş format):** 1. sütun dönem (yıl), sonraki her sütun bir birimin (ülke, il, firma) aynı değişkene ait serisidir. Örneğin sütunlar: yıl, Türkiye, Almanya, Fransa. Testler her sütunu ayrı birim olarak ele alır.")
+    @st.cache_data(show_spinner=False)
+    def _panel_kok(genis, pmax, det):
+        return E.panel_birim_kok(genis, pmax, det, tekrar=400)
 
-    test_p = st.selectbox("Test Seç", [
-        "LLC — Levin-Lin-Chu Birim Kök",
-        "IPS — Im-Pesaran-Shin Birim Kök",
-        "Fisher-ADF Birim Kök",
-        "Pedroni Eşbütünleşme",
-        "Kao Eşbütünleşme",
-    ], key="panel_test")
+    @st.cache_data(show_spinner=False)
+    def _panel_esb(uzun, y, x, pmax):
+        return E.panel_esbutunlesme(uzun, "birim", y, x, pmax, tekrar=300)
 
+    P = PANEL
+    if P is None and st.session_state.get("ornek_panel"):
+        _u = ornek_panel().rename(columns={"birim": "birim", "donem": "donem"})
+        P = {"uzun": _u, "degiskenler": ["log_uretim", "log_ihracat", "log_fiyat"], "birimler": list(dict.fromkeys(_u["birim"]))}
+        st.caption("Örnek panel verisi kullanılıyor (yapay; 8 birim × 35 yıl).")
+    if P is None:
+        st.info("Panel testleri için veriyi **uzun formatta** yükleyin ve Veri bölümünde **Birim sütunu**nu seçin. "
+                "Uzun formatta her satır bir birim ve bir dönemdir; örneğin sütunlar: ulke, yil, uretim, ihracat.")
+        st.button("Örnek panel verisiyle dene", key="ornek_panel_btn", on_click=lambda: st.session_state.update(ornek_panel=True))
+        genis_sec = st.multiselect("Ya da geniş format: birim olarak kullanılacak sütunlar (yalnızca panel birim kök testi)",
+                                   VAR_NAMES, default=[], key="panel_genis",
+                                   help="Her sütunun bir birimin aynı değişkene ait serisi olduğu durumda kullanın (ör. sütunlar: Türkiye, Almanya, Fransa).")
+    test_p = st.selectbox("Test Seç", ["Panel birim kök (IPS, LLC, Fisher-ADF, Choi)", "Panel eşbütünleşme (Pedroni grup-ADF, Kao)"], key="panel_test")
+    if test_p.startswith("Panel birim"):
+        c1, c2 = st.columns(2)
+        if P is not None:
+            var_p = c1.selectbox("Değişken", P["degiskenler"], key="panel_var")
+        det_p = c2.radio("Deterministik terim", ["Sabit", "Sabit ve trend"], horizontal=True, key="panel_det")
+    elif P is not None:
+        c1, c2 = st.columns(2)
+        y_p = c1.selectbox("Bağımlı değişken (Y)", P["degiskenler"], key="panel_y")
+        x_p = c2.selectbox("Bağımsız değişken (X)", [v for v in P["degiskenler"] if v != y_p], key="panel_x")
+    st.caption("Testler birimler arası bağımsızlığı varsayar. IPS, LLC, Pedroni ve Kao p-değerleri, verinin birim sayısı, "
+               "gözlem sayıları ve gecikme seçimiyle Monte Carlo simülasyonundan hesaplanır.")
     run_p = st.button("▶ Testi Çalıştır", key="run_panel")
 
     if run_p:
         results_export = {}
-
-        # Panel veri formatı kontrolü
-        if len(df_raw.columns) < 2:
-            st.error("Panel veri için en az 2 sütun gereklidir (birim + değişken).")
+        if test_p.startswith("Panel birim"):
+            if P is not None:
+                genis = P["uzun"].pivot_table(index="donem", columns="birim", values=var_p, aggfunc="first") if "donem" in P["uzun"] else None
+                if genis is None:
+                    genis = pd.DataFrame({b: g[var_p].reset_index(drop=True) for b, g in P["uzun"].groupby("birim", sort=False)})
+                baslik = var_p
+            else:
+                genis = df_raw[genis_sec] if len(genis_sec) >= 2 else None
+                baslik = "seçilen sütunlar"
+            if genis is None:
+                st.info("En az 2 birim gerekir: panel verisi yükleyin ya da geniş formatta en az 2 sütun seçin.")
+            else:
+                try:
+                    with st.spinner("Panel birim kök testleri hesaplanıyor (Monte Carlo, birkaç saniye sürebilir)..."):
+                        birim_tab, ozet, N = _panel_kok(genis, max_lag, "c" if det_p == "Sabit" else "ct")
+                    st.subheader(f"Panel Birim Kök Testleri — {baslik}")
+                    st.caption(f"H0: Tüm birimlerde birim kök vardır  |  {N} birim  |  Deterministik: {det_p}  |  α = {alpha}")
+                    ozet["Karar"] = ozet["p-değeri"].apply(lambda p: "🟢 H0 reddedildi" if p <= alpha else "🔴 Reddedilemedi")
+                    st.dataframe(ozet, width="stretch", hide_index=True)
+                    st.markdown("**Birim bazında ADF sonuçları**")
+                    st.dataframe(birim_tab, width="stretch", hide_index=True)
+                    ret = ozet[ozet["p-değeri"] <= alpha]["Test"].tolist()
+                    yorum_goster("Panel Birim Kök Testleri", [
+                        (f"H₀ reddeden testler: {', '.join(ret)}." if ret else "Hiçbir test H₀'ı reddetmedi; panel serisi birim kök içermektedir."),
+                        "IPS, Fisher-ADF ve Choi testlerinde ret, en az bir birimin durağan olduğunu; LLC'de ret, tüm birimlerin ortak bir durağanlık parametresiyle durağan olduğunu gösterir.",
+                        f"Birimlerin {int((birim_tab['p-değeri'] <= alpha).sum())} / {len(birim_tab)} tanesi tek başına ADF testine göre durağandır.",
+                    ], "Birimler arasında ortak şoklar (yatay kesit bağımlılığı) varsa bu testler aşırı ret verebilir.")
+                    results_export["Panel_Birim_Kok"] = ozet
+                    results_export["Panel_Birimler"] = birim_tab
+                except Exception as e:
+                    st.error(f"Panel birim kök testi hesaplanamadı: {e}")
         else:
-            # Panel veri yapısı: multi-index veya geniş format
-            # Geniş format: her sütun bir birim, satırlar dönemler
-            # Her sütunu ayrı birim olarak değerlendir
-            panel_vars = list(df_raw.columns)
-            n_units = len(panel_vars)
-            T_obs   = len(df_raw)
-
-            show_series_charts(VARIABLES)
-
-            if test_p == "LLC — Levin-Lin-Chu Birim Kök":
-                # LLC: ortak birim kök varsayımı
-                # Her birim için ADF t-istatistiği, sonra standartlaştırılmış test
-                rows = []
-                t_stats = []
-                with st.spinner("LLC hesaplanıyor..."):
-                    for var in panel_vars:
-                        s = df_raw[var].dropna()
-                        try:
-                            stat, p, lag, nobs, crit, _ = adfuller(s, maxlag=max_lag, autolag="AIC", regression="c")
-                            t_stats.append(stat)
-                            rows.append({"Birim": var, "ADF Stat": round(stat,4),
-                                         "p-value": round(p,4), "Lag": lag, "n": nobs})
-                        except Exception as e:
-                            rows.append({"Birim": var, "Karar": f"Hata: {e}"})
-
-                if t_stats:
-                    # LLC panel istatistiği (basitleştirilmiş): ortalama t / std
-                    llc_stat = np.mean(t_stats) * np.sqrt(n_units)
-                    from scipy.stats import norm
-                    llc_p    = norm.cdf(llc_stat)
-                    k_llc    = "🟢 Panel Durağan (H0 Reddedildi)" if llc_p <= alpha else "🔴 Panel Durağan Değil"
-
-                    st.markdown("---")
-                    col1, col2, col3 = st.columns(3)
-                    col1.metric("LLC Panel İstatistiği", f"{llc_stat:.4f}")
-                    col2.metric("p-value", f"{llc_p:.4f}")
-                    col3.metric("Karar", k_llc.replace("🟢","").replace("🔴","").strip())
-
-                df_res = pd.DataFrame(rows)
-                st.subheader("LLC — Birim Bazlı ADF Sonuçları")
-                st.caption("H0: Tüm birimlerde birim kök vardır (ortak birim kök)")
-                st.dataframe(df_res, width="stretch", hide_index=True)
-                show_test_stat_chart(df_res.rename(columns={"ADF Stat":"İstatistik","Birim":"Değişken"}), "LLC")
-                results_export["LLC"] = df_res
-
-            elif test_p == "IPS — Im-Pesaran-Shin Birim Kök":
-                # IPS: bireysel birim kök varsayımı
-                rows = []
-                t_bar_list = []
-                with st.spinner("IPS hesaplanıyor..."):
-                    for var in panel_vars:
-                        s = df_raw[var].dropna()
-                        try:
-                            stat, p, lag, nobs, crit, _ = adfuller(s, maxlag=max_lag, autolag="AIC", regression="c")
-                            t_bar_list.append(stat)
-                            rows.append({"Birim": var, "ADF Stat": round(stat,4),
-                                         "p-value": round(p,4), "Lag": lag,
-                                         "Karar": "🟢 Durağan" if p<=alpha else "🔴 Durağan Değil"})
-                        except Exception as e:
-                            rows.append({"Birim": var, "Karar": f"Hata: {e}"})
-
-                if t_bar_list:
-                    t_bar = np.mean(t_bar_list)
-                    # IPS W-stat standardizasyonu (yaklaşık)
-                    E_t = -1.503  # E[t-bar] için tablo değeri (yaklaşık, lag=1)
-                    V_t =  0.745  # Var[t-bar] için tablo değeri (yaklaşık)
-                    W_ips = np.sqrt(n_units) * (t_bar - E_t) / np.sqrt(V_t)
-                    from scipy.stats import norm
-                    ips_p = norm.cdf(W_ips)
-                    k_ips = "🟢 En az bir birim durağan (H0 Reddedildi)" if ips_p <= alpha else "🔴 Panel Durağan Değil"
-
-                    col1, col2, col3, col4 = st.columns(4)
-                    col1.metric("t-bar", f"{t_bar:.4f}")
-                    col2.metric("W-stat (IPS)", f"{W_ips:.4f}")
-                    col3.metric("p-value", f"{ips_p:.4f}")
-                    col4.metric("Birim Sayısı", n_units)
-
-                df_res = pd.DataFrame(rows)
-                st.subheader("IPS — Birim Bazlı Sonuçlar")
-                st.caption("H0: Tüm birimlerde birim kök vardır  |  H1: En az bir birim durağandır")
-                st.dataframe(df_res, width="stretch", hide_index=True)
-                show_test_stat_chart(df_res.rename(columns={"ADF Stat":"İstatistik","Birim":"Değişken"}), "IPS")
-                results_export["IPS"] = df_res
-
-            elif test_p == "Fisher-ADF Birim Kök":
-                # Fisher: -2 * Σ ln(p_i) ~ Chi2(2N)
-                from scipy.stats import chi2 as chi2_dist
-                rows = []
-                p_vals = []
-                with st.spinner("Fisher-ADF hesaplanıyor..."):
-                    for var in panel_vars:
-                        s = df_raw[var].dropna()
-                        try:
-                            stat, p, lag, nobs, crit, _ = adfuller(s, maxlag=max_lag, autolag="AIC", regression="c")
-                            p_vals.append(p)
-                            rows.append({"Birim": var, "ADF Stat": round(stat,4),
-                                         "p-value": round(p,4), "Lag": lag,
-                                         "Karar": "🟢 Durağan" if p<=alpha else "🔴 Durağan Değil"})
-                        except Exception as e:
-                            rows.append({"Birim": var, "Karar": f"Hata: {e}"})
-
-                if p_vals:
-                    fisher_stat = -2 * np.sum(np.log(np.clip(p_vals, 1e-10, 1)))
-                    fisher_p    = 1 - chi2_dist.cdf(fisher_stat, df=2*len(p_vals))
-                    k_f = "🟢 H0 Reddedildi — En az bir birim durağan" if fisher_p<=alpha else "🔴 H0 Reddedilemedi"
-
-                    col1, col2, col3 = st.columns(3)
-                    col1.metric("Fisher Chi2 İstatistiği", f"{fisher_stat:.4f}")
-                    col2.metric("p-value", f"{fisher_p:.4f}")
-                    col3.metric("df", 2*len(p_vals))
-
-                df_res = pd.DataFrame(rows)
-                st.subheader("Fisher-ADF Panel Birim Kök")
-                st.caption("H0: Tüm birimlerde birim kök vardır  |  Test: -2·Σln(pᵢ) ~ χ²(2N)")
-                st.dataframe(df_res, width="stretch", hide_index=True)
-                show_test_stat_chart(df_res.rename(columns={"ADF Stat":"İstatistik","Birim":"Değişken"}), "Fisher-ADF")
-                results_export["Fisher_ADF"] = df_res
-
-            elif test_p == "Pedroni Eşbütünleşme":
-                if len(panel_vars) < 2:
-                    st.error("Pedroni için en az 2 değişken gereklidir.")
-                else:
-                    from statsmodels.tsa.stattools import coint
-                    # Pedroni: her birim çifti için artık tabanlı koentegrasyon
-                    dep_var  = st.selectbox("Bağımlı Değişken (Y)", panel_vars, key="ped_y")
-                    indep_vars = [v for v in panel_vars if v != dep_var]
-                    rows = []
-                    with st.spinner("Pedroni hesaplanıyor..."):
-                        for xvar in indep_vars:
-                            try:
-                                stat, p, crit = coint(df_raw[dep_var].dropna(), df_raw[xvar].dropna())
-                                rows.append({
-                                    "Y ~ X": f"{dep_var} ~ {xvar}",
-                                    "İstatistik": round(stat,4), "p-value": round(p,4),
-                                    "Krit.1%": round(crit[0],3), "Krit.5%": round(crit[1],3),
-                                    "Krit.10%": round(crit[2],3),
-                                    "Karar": "🟢 Eşbütünleşme Var" if p<=alpha else "🔴 Eşbütünleşme Yok"
-                                })
-                            except Exception as e:
-                                rows.append({"Y ~ X": f"{dep_var} ~ {xvar}", "Karar": f"Hata: {e}"})
-
-                    df_res = pd.DataFrame(rows)
-                    st.subheader("Pedroni Panel Eşbütünleşme")
-                    st.caption("H0: Eşbütünleşme yoktur  |  Artık tabanlı panel koentegrasyon")
-                    st.dataframe(df_res, width="stretch", hide_index=True)
-                    show_test_stat_chart(df_res, "Pedroni")
-                    results_export["Pedroni"] = df_res
-
-            elif test_p == "Kao Eşbütünleşme":
-                if len(panel_vars) < 2:
-                    st.error("Kao için en az 2 değişken gereklidir.")
-                else:
-                    from statsmodels.tsa.stattools import coint
-                    from statsmodels.regression.linear_model import OLS
-                    from statsmodels.tools.tools import add_constant
-                    dep_var_kao = st.selectbox("Bağımlı Değişken (Y)", panel_vars, key="kao_y")
-                    indep_kao   = [v for v in panel_vars if v != dep_var_kao]
-                    rows = []
-                    e_stats = []
-                    with st.spinner("Kao hesaplanıyor..."):
-                        for xvar in indep_kao:
-                            try:
-                                y = df_raw[dep_var_kao].dropna()
-                                x = df_raw[xvar].dropna()
-                                idx = y.index.intersection(x.index)
-                                resid = OLS(y.loc[idx], add_constant(x.loc[idx])).fit().resid
-                                stat, p, lag, nobs, crit, _ = adfuller(resid, maxlag=max_lag, autolag="AIC", regression="nc")
-                                e_stats.append(stat)
-                                rows.append({
-                                    "Y ~ X": f"{dep_var_kao} ~ {xvar}",
-                                    "ADF Stat (artık)": round(stat,4), "p-value": round(p,4),
-                                    "Lag": lag,
-                                    "Krit.5%": round(crit["5%"],3),
-                                    "Karar": "🟢 Eşbütünleşme Var" if p<=alpha else "🔴 Eşbütünleşme Yok"
-                                })
-                            except Exception as e:
-                                rows.append({"Y ~ X": f"{dep_var_kao} ~ {xvar}", "Karar": f"Hata: {e}"})
-
-                    if e_stats:
-                        from scipy.stats import norm
-                        kao_stat = np.mean(e_stats) * np.sqrt(len(e_stats))
-                        kao_p    = norm.cdf(kao_stat)
-                        col1, col2 = st.columns(2)
-                        col1.metric("Kao Panel İstatistiği", f"{kao_stat:.4f}")
-                        col2.metric("p-value", f"{kao_p:.4f}")
-
-                    df_res = pd.DataFrame(rows)
-                    st.subheader("Kao Panel Eşbütünleşme")
-                    st.caption("H0: Eşbütünleşme yoktur  |  Panel ADF artık tabanlı test")
-                    st.dataframe(df_res, width="stretch", hide_index=True)
-                    show_test_stat_chart(df_res.rename(columns={"ADF Stat (artık)":"İstatistik"}), "Kao")
-                    results_export["Kao"] = df_res
+            if P is None:
+                st.info("Panel eşbütünleşme için uzun formatta panel verisi gerekir (birim, dönem, Y ve X sütunları).")
+            else:
+                try:
+                    with st.spinner("Panel eşbütünleşme testleri hesaplanıyor (Monte Carlo, birkaç saniye sürebilir)..."):
+                        birim_tab, ozet, N = _panel_esb(P["uzun"], y_p, x_p, max_lag)
+                    st.subheader(f"Panel Eşbütünleşme — {y_p} ~ {x_p}")
+                    st.caption(f"H0: Eşbütünleşme yoktur  |  {N} birim  |  α = {alpha}")
+                    ozet["Karar"] = ozet["p-değeri"].apply(lambda p: "🟢 Eşbütünleşme var" if p <= alpha else "🔴 Bulunamadı")
+                    st.dataframe(ozet, width="stretch", hide_index=True)
+                    st.markdown("**Birim bazında Engle-Granger artık ADF sonuçları**")
+                    st.dataframe(birim_tab, width="stretch", hide_index=True)
+                    yorum_goster("Panel Eşbütünleşme", [
+                        f"**{r['Test']}:** istatistik = {r['İstatistik']:.4f}, p = {p_yaz(r['p-değeri'])}. " + ("Panel genelinde eşbütünleşme vardır." if r["p-değeri"] <= alpha else "Eşbütünleşme bulunamadı.")
+                        for _, r in ozet.iterrows()
+                    ], "Pedroni grup-ADF birimlere farklı eğim tanır; Kao ortak eğim varsayar.")
+                    results_export["Panel_Esbutunlesme"] = ozet
+                    results_export["Panel_Birimler"] = birim_tab
+                except Exception as e:
+                    st.error(f"Panel eşbütünleşme testi hesaplanamadı: {e}")
 
         if results_export:
             excel_bytes = df_to_excel(results_export)
-            st.download_button("⬇️ Excel'e Aktar", data=excel_bytes,
-                               file_name="panel_veri.xlsx",
+            st.download_button("⬇️ Excel'e Aktar", data=excel_bytes, file_name="panel_veri.xlsx",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 st.markdown(alt_bilgi_html(), unsafe_allow_html=True)

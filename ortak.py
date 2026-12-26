@@ -84,3 +84,21 @@ def tasima_notu(st) -> None:
     """Eski Streamlit Cloud adresinde çalışırken kullanıcıyı sitedeki güncel adrese yönlendirir."""
     if not TARAYICIDA:
         st.info(f"Bu aracın güncel ve her zaman açık sürümü artık sitemde çalışıyor: [{SAYFA}]({SAYFA})")
+
+
+def ornek_panel() -> pd.DataFrame:
+    """Yapay panel verisi (uzun format): 8 birim × 35 yıl. Gerçek istatistik değildir.
+    log_uretim ve log_ihracat her birimde eşbütünleşiktir; log_fiyat durağandır."""
+    rng = np.random.default_rng(7)
+    satir = []
+    for i, b in enumerate("ABCDEFGH"):
+        T = 35
+        x = 3 + np.cumsum(0.02 + rng.normal(0, 0.05, T))
+        y = 1 + i * 0.1 + 0.9 * x + rng.normal(0, 0.04, T)
+        f = np.zeros(T)
+        for t in range(1, T):
+            f[t] = 0.5 * f[t - 1] + rng.normal(0, 0.1)
+        for t in range(T):
+            satir.append({"birim": f"Birim {b}", "donem": str(1990 + t), "log_uretim": round(y[t], 4),
+                          "log_ihracat": round(x[t], 4), "log_fiyat": round(f[t] + 4, 4)})
+    return pd.DataFrame(satir)
